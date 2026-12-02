@@ -3,7 +3,7 @@
 Rama de rework greenfield (EPIC #156). Este repo es el EDGE: consume coreAI
 como substrate via submodule + include. Cero GCP, todo on-prem.
 
-## Arranque (v3-FR-01 + v3-FR-02a + v3-FR-02b)
+## Arranque (v3-FR-01 + v3-FR-02a + v3-FR-02b + v3-FR-04)
 
 1. `scripts/bootstrap.sh` — materializa el submodule `coreAI/`
 2. `cp coreAI/.envExample coreAI/.env` — edita `LOCAL_LLM_API_BASE` y passwords
@@ -38,8 +38,9 @@ minutos de build que no necesitas para tocar el bot.
 
 ## v3-FR-02a: loop del bot E2E (edge-bot)
 
-Telegram 1:1 → Jane (persona por defecto, `personas/agents.yaml`) → LLM vía
-gateway de coreAI (litellm, modelo `local-fallback`) → respuesta al chat.
+Telegram 1:1 → Jane (persona por defecto, prompt nativo en
+`src/bot/prompts.py`) → LLM vía gateway de coreAI (litellm, modelo
+`local-fallback`) → respuesta al chat.
 
 - **Transporte:** long polling tras una interfaz (`src/bot/transport/`). Con
   `timeout=50` Telegram responde en cuanto llega el update; un webhook futuro
@@ -59,24 +60,24 @@ streamable HTTP contra `core-mcp:8000`, sesión por llamada, SDK pin
 `mcp==2.1.1`):
 
 - `memory_save(texto)` → `coreai_dispatch_task` (VECTORIZE_EVENT,
-  `project=lifeos`). **Write-then-read** (ADR-005 del substrato): el
+  `project=lifeos`). **Write-then-read** (ADR-005 del substrado): el
   dispatch aceptado YA es el acuse (task_id); la vectorización es
   background del worker y no se espera ni se verifica con search.
 - `memory_recall(consulta)` → `coreai_search_context` (recall síncrono
-  read-only, `project=lifeos`, top_k 5, umbral 0.7 del substrato;
+  read-only, `project=lifeos`, top_k 5, umbral 0.7 del substrado;
   lista vacía = no-match honesto).
 
 La persona NO ve la superficie cruda de core-mcp (6 tools, admin de DLQ
 incluido): el mapeo fijo de dos entradas acota el rango de error del
 modelo — aunque alucine argumentos o tools, al substrato solo pueden
 salir estos dos dispatches con payload limpio (`extra=forbid` en ambos
-contratos del substrato; el payload se construye clave a clave).
+contratos del substrado; el payload se construye clave a clave).
 
 - **Loop de function calling:** bounded a `LLM_MAX_TOOL_ROUNDS` (default
   3). Cada ronda es un pase del LLM: con un modelo de razonamiento local
   (~20 s/pase) un "recuérdame X" ronda los 40 s. Al agotarse el cupo, el
   tools param se retira y el modelo responde con texto.
-- **Fallos:** un error de core-mcp o un isError del substrato NO matan el
+- **Fallos:** un error de core-mcp o un isError del substrado NO matan el
   loop ni se registran como turno: Jane lo comunica y ofrece reintentar.
 - **Proyecto:** `LIFEOS_MEMORY_PROJECT` (default `lifeos`) namespacea las
   memorias de este inquilino en la unified memory de coreAI.
@@ -96,6 +97,26 @@ contratos del substrato; el payload se construye clave a clave).
 
 - [ ] Escribir por Telegram 1:1 y recibir respuesta coherente de la persona por defecto
 - [ ] El edge no persiste nada propio (sin memoria; como mucho estado de sesión efímero)
+
+## v3-FR-04: Jane por defecto, sin CrewAI (#163)
+
+- **Prompt nativo:** `src/bot/prompts.py`. Jane atiende todo lo conversacional
+  por defecto. La carpeta `personas/` se fue de la rama: el yaml legacy (router
+  + catálogo de tools falsos) queda salvado en main (congelado desde feb 2026)
+  y en el commit «El Tajo» de la rama de rework. Sin doble fuente de verdad.
+- **Handoff en el prompt:** los criterios de derivación del router legacy viven
+  en la sección HANDOFF del prompt (foto de comida/nevera/despensa/ingredientes/
+  ticket de súper o pregunta de cocina/recetas/dieta/nutrición → Kitchen cuando
+  exista como persona invocable; todo lo demás → Jane).
+- **Cero CrewAI:** requirements ya limpio; la guarda `tests/test_no_crewai.py`
+  falla si crewai reaparece en `src/` o en los manifests. Tests del prompt en
+  `tests/test_prompts.py`.
+
+### DoD de v3-FR-04
+
+- [ ] Mensaje general en 1:1 lo atiende Jane
+- [ ] Los criterios de handoff viven en el prompt de Jane (foto de comida → deriva a Kitchen cuando exista)
+- [ ] Cero dependencia de CrewAI en el edge (guarda test_no_crewai)
 
 ## DoD de v3-FR-01
 

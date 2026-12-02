@@ -46,11 +46,12 @@ services:
   # ==========================================================
 
   edge-bot:
-    # v3-FR-02a (#168) + v3-FR-02b (#169): loop del bot — Telegram 1:1 →
-    # persona por defecto (Jane, personas/agents.yaml) → LLM vía gateway de
-    # coreAI (litellm, modelo local-fallback) → respuesta al chat. Desde el
-    # 02b Jane tiene DOS tools de borde (memory_save/memory_recall) que se
-    # traducen a los contratos del substrato por MCP (core-mcp, sesión por
+    # v3-FR-02a (#168) + v3-FR-02b (#169) + v3-FR-04 (#163): loop del bot —
+    # Telegram 1:1 → Jane (prompt nativo en src/bot/prompts.py; la carpeta
+    # personas/ ya no existe en la rama) → LLM vía gateway de coreAI
+    # (litellm, modelo local-fallback) → respuesta al chat. Desde el 02b
+    # Jane tiene DOS tools de borde (memory_save/memory_recall) que se
+    # traducen a los contratos del substrado por MCP (core-mcp, sesión por
     # llamada). El edge sigue sin persistir nada propio: sin volúmenes, la
     # ventana efímera vive en RAM y la memoria persistente es la de coreAI.
     build:
@@ -66,7 +67,7 @@ services:
         required: false
     environment:
       LITELLM_BASE_URL: http://litellm:4000/v1
-      # frontera MCP del substrato (service del compose incluido, misma red
+      # frontera MCP del substrado (service del compose incluido, misma red
       # coreai_backend). Sin depends_on de core-mcp a propósito: el cliente
       # es sesión-por-llamada y el bot sobrevive (aviso de Jane) a un
       # core-mcp caído o reiniciándose — un gating aquí no aporta nada.
