@@ -1,6 +1,8 @@
-"""edge-bot — v3-FR-02a + v3-FR-02b: loop E2E con memoria vía dispatch.
+"""edge-bot — v3-FR-02a + v3-FR-02b + v3-FR-04: loop E2E con memoria vía
+dispatch y Jane por defecto con prompt nativo (cero CrewAI).
 
-Telegram 1:1 → persona por defecto (Jane) → LLM vía gateway de coreAI
+Telegram 1:1 → Jane (prompt nativo en src/bot/prompts.py; la carpeta
+personas/ ya no existe en esta rama) → LLM vía gateway de coreAI
 (litellm) → respuesta al chat. Desde v3-FR-02b (#169) Jane tiene DOS
 tools de borde (memory_save / memory_recall) que se traducen a los
 contratos del substrato por MCP (core-mcp, streamable HTTP): guardar es
@@ -23,7 +25,7 @@ from .ephemeral_memory import EphemeralMemory
 from .llm import GatewayLLM, LLMError
 from .mcp import CoreMCPClient
 from .memory_tools import EDGE_TOOLS, MemoryTools
-from .personas import default_persona, load_personas, render_system_prompt
+from .prompts import PERSONA_ROLE, system_prompt
 from .telegram import TelegramClient, TelegramError
 from .transport import PollingTransport
 
@@ -41,9 +43,8 @@ log = logging.getLogger("edge-bot")
 
 # fail-fast en el arranque: sin token no hay bot
 settings = load_settings()
-personas = load_personas()
-persona = default_persona(personas)
-system_prompt = render_system_prompt(persona, settings.current_user)
+# v3-FR-04 (#163): prompt nativo de Jane, sin leer ningún yaml
+SYSTEM_PROMPT = system_prompt(settings.current_user)
 
 # módulos aislados y swapeables: la ventana efímera es CONTEXTO
 # conversacional, no almacenamiento (la persistencia es del substrato)
@@ -68,7 +69,7 @@ async def respond(chat_id: int, text: str, task: str) -> tuple[str, bool]:
     Los fallos de tool NO lanzan: llegan al modelo como resultado de tool
     y Jane los comunica; el loop del bot nunca muere por una tool (02a).
     """
-    messages = [{"role": "system", "content": system_prompt}]
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     messages += memory.history(chat_id)
     messages.append({"role": "user", "content": text})
 
@@ -178,7 +179,7 @@ async def bot_loop() -> None:
     log.info(
         "edge-bot arriba: persona=%r usuario=%r modelo=%r ventana=%d "
         "timeout_llm=%.0fs max_tokens=%d core_mcp=%r project=%r rondas_tools=%d",
-        persona.get("role"), settings.current_user,
+        PERSONA_ROLE, settings.current_user,
         settings.litellm_model, settings.window_size,
         settings.llm_timeout, settings.llm_max_tokens,
         settings.core_mcp_url, settings.memory_project,
@@ -218,6 +219,6 @@ app = FastAPI(title="LifeOS edge-bot", lifespan=lifespan)
 async def health() -> dict:
     return {
         "status": "ok",
-        "persona": persona.get("role"),
+        "persona": PERSONA_ROLE,
         "user": settings.current_user,
     }
