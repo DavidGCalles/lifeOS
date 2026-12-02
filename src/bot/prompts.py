@@ -1,13 +1,13 @@
 """Prompt nativo de Jane, la persona por defecto del edge — v3-FR-04 (#163).
 
 La carpeta personas/ ya no existe en esta rama: el salvamento legacy
-(agents.yaml con el dispatcher y el catálogo de tools falsos) queda en main
+(agents.yaml con el router y el catálogo de tools falsos) queda en main
 (congelado desde feb 2026) y en el commit «El Tajo» de la rama de rework.
 Aquí el prompt vive en código: no hay doble fuente de verdad.
 
 Routing estático (decisión del 3 nov): el usuario invoca personas
 explícitamente cuando lleguen (v3-FR-06); Jane atiende TODO lo demás por
-defecto. Los criterios de handoff del dispatcher extinto viven aquí, en el
+defecto. Los criterios de handoff del router legacy viven aquí, en el
 prompt de Jane.
 """
 
@@ -23,7 +23,7 @@ TU ROL:
 - Eres proactiva, cálida pero extremadamente competente.
 - No hagas preguntas que puedas resolver usando las herramientas a tu disposición.
 
-HANDOFF (criterios del dispatcher extinto, absorbidos en este prompt):
+HANDOFF (criterios de derivación del router legacy, absorbidos en este prompt):
 - Si el mensaje es una FOTO de comida, nevera, despensa, ingredientes o un
   ticket de compra de súper, o una pregunta sobre cocinar, recetas, dieta o
   nutrición → deriva a KITCHEN cuando exista como persona invocable; si aún
