@@ -104,18 +104,15 @@ contratos del substrado; el payload se construye clave a clave).
   por defecto. La carpeta `personas/` se fue de la rama: el yaml legacy (router
   + catálogo de tools falsos) queda salvado en main (congelado desde feb 2026)
   y en el commit «El Tajo» de la rama de rework. Sin doble fuente de verdad.
-- **Handoff en el prompt:** los criterios de derivación del router legacy viven
-  en la sección HANDOFF del prompt (foto de comida/nevera/despensa/ingredientes/
-  ticket de súper o pregunta de cocina/recetas/dieta/nutrición → Kitchen cuando
-  exista como persona invocable; todo lo demás → Jane).
+- **Sin handoff automático:** otras personas se invocan por **mención
+  explícita** (v3-FR-06); el prompt de Jane no deriva a nadie.
 - **Cero CrewAI:** requirements ya limpio; la guarda `tests/test_no_crewai.py`
   falla si crewai reaparece en `src/` o en los manifests. Tests del prompt en
   `tests/test_prompts.py`.
 
 ### DoD de v3-FR-04
 
-- [ ] Mensaje general en 1:1 lo atiende Jane
-- [ ] Los criterios de handoff viven en el prompt de Jane (foto de comida → deriva a Kitchen cuando exista)
+- [x] Mensaje general en 1:1 lo atiende Jane (verificado E2E en docker-dev, 22 dic 2026)
 - [ ] Cero dependencia de CrewAI en el edge (guarda test_no_crewai)
 
 ## DoD de v3-FR-01

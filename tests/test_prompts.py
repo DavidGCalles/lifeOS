@@ -16,14 +16,6 @@ def test_persona_por_defecto_es_jane():
     assert "Jane" in PERSONA_ROLE
 
 
-def test_handoff_vive_en_el_prompt():
-    # criterios del router legacy absorbidos en el prompt de Jane
-    assert "KITCHEN" in JANE_SYSTEM_V3
-    lower = JANE_SYSTEM_V3.lower()
-    for palabra in ["nevera", "ticket", "recetas", "nutrición"]:
-        assert palabra in lower
-
-
 def test_sin_catalogo_legacy():
     for tool in CATALOGO_LEGACY:
         assert tool not in JANE_SYSTEM_V3

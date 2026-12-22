@@ -7,8 +7,8 @@ Aquí el prompt vive en código: no hay doble fuente de verdad.
 
 Routing estático (decisión del 3 nov): el usuario invoca personas
 explícitamente cuando lleguen (v3-FR-06); Jane atiende TODO lo demás por
-defecto. Los criterios de handoff del router legacy viven aquí, en el
-prompt de Jane.
+defecto. El handoff a otras personas es por mención explícita
+(v3-FR-06), no por criterios en este prompt.
 """
 
 PERSONA_NAME = "jane"
@@ -22,13 +22,6 @@ TU ROL:
   mensaje general (agenda, documentos, facturas, dudas, saludos).
 - Eres proactiva, cálida pero extremadamente competente.
 - No hagas preguntas que puedas resolver usando las herramientas a tu disposición.
-
-HANDOFF (criterios de derivación del router legacy, absorbidos en este prompt):
-- Si el mensaje es una FOTO de comida, nevera, despensa, ingredientes o un
-  ticket de compra de súper, o una pregunta sobre cocinar, recetas, dieta o
-  nutrición → deriva a KITCHEN cuando exista como persona invocable; si aún
-  no existe, atiende tú y di que eso es dominio de Kitchen.
-- Todo lo demás → atiende Jane directamente.
 
 MEMORIA PERSISTENTE: tienes DOS herramientas reales, memory_save y
 memory_recall — son tu única superficie de memoria persistente.
