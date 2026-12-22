@@ -17,6 +17,10 @@ class Settings:
     core_mcp_url: str
     memory_project: str
     llm_max_tool_rounds: int
+    # v3-FR-11a: bootstrap del primer ADMIN y persistencia opcional del registro
+    identity_admin_tg: int | None
+    identity_admin_slug: str | None
+    identity_registry_path: str | None
 
 
 def load_settings() -> Settings:
@@ -29,6 +33,20 @@ def load_settings() -> Settings:
     raw_allowed = os.environ.get("ALLOWED_CHAT_ID", "").strip()
     allowed = frozenset(
         int(x) for x in raw_allowed.replace(" ", "").split(",") if x
+    )
+    # v3-FR-11a: bootstrap del primer ADMIN del registro local (raíz de
+    # confianza, como el YAML del substrato). Los dos env van juntos o error
+    # de config en el arranque; si no hay ninguno, el bot arranca sin ADMIN
+    # que autorice (aviso en log, no fail-fast).
+    raw_admin_tg = os.environ.get("IDENTITY_ADMIN_TG", "").strip()
+    raw_admin_slug = os.environ.get("IDENTITY_ADMIN_SLUG", "").strip()
+    if bool(raw_admin_tg) != bool(raw_admin_slug):
+        raise SystemExit(
+            "IDENTITY_ADMIN_TG e IDENTITY_ADMIN_SLUG van juntos: el bootstrap "
+            "del ADMIN del registro de identidad necesita los dos."
+        )
+    identity_registry_path = (
+        os.environ.get("IDENTITY_REGISTRY_PATH", "").strip() or None
     )
     return Settings(
         telegram_token=token,
@@ -55,4 +73,8 @@ def load_settings() -> Settings:
         # rondas máx de tool loop por mensaje: cada ronda es un pase del
         # LLM (razonamiento incluido) — bounded por diseño, no infinito
         llm_max_tool_rounds=int(os.environ.get("LLM_MAX_TOOL_ROUNDS", "3")),
+        # v3-FR-11a
+        identity_admin_tg=int(raw_admin_tg) if raw_admin_tg else None,
+        identity_admin_slug=raw_admin_slug or None,
+        identity_registry_path=identity_registry_path,
     )

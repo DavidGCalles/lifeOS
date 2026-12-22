@@ -1,5 +1,6 @@
-"""edge-bot — v3-FR-02a + v3-FR-02b + v3-FR-04: loop E2E con memoria vía
-dispatch y Jane por defecto con prompt nativo (cero CrewAI).
+"""edge-bot — v3-FR-02a + v3-FR-02b + v3-FR-04 + v3-FR-11a: loop E2E con
+memoria vía dispatch, Jane por defecto con prompt nativo y puerta de
+identidad (registro telegram_id→entidad, #187).
 
 Telegram 1:1 → Jane (prompt nativo en src/bot/prompts.py; la carpeta
 personas/ ya no existe en esta rama) → LLM vía gateway de coreAI
@@ -22,6 +23,8 @@ from fastapi import FastAPI
 
 from .config import load_settings
 from .ephemeral_memory import EphemeralMemory
+from .identity import IdentityError, IdentityRegistry
+from .identity_gate import gate as identity_gate
 from .llm import GatewayLLM, LLMError
 from .mcp import CoreMCPClient
 from .memory_tools import EDGE_TOOLS, MemoryTools
@@ -59,6 +62,22 @@ transport = PollingTransport(telegram, settings.poll_timeout)
 # v3-FR-02b: canal al substrato + superficie de 2 tools para la persona
 substrate = CoreMCPClient(settings.core_mcp_url)
 memory_tools = MemoryTools(substrate, settings.memory_project)
+
+# v3-FR-11a: registro local de identidad + bootstrap del primer ADMIN
+# (raíz de confianza local; sin él no hay quien autorice las altas PENDING)
+identity = IdentityRegistry(substrate, path=settings.identity_registry_path)
+if settings.identity_admin_tg and settings.identity_admin_slug:
+    try:
+        identity.bootstrap_admin(
+            settings.identity_admin_tg, settings.identity_admin_slug
+        )
+    except IdentityError as e:
+        log.error("bootstrap del ADMIN fallido: %s", e)
+else:
+    log.warning(
+        "sin IDENTITY_ADMIN_TG/IDENTITY_ADMIN_SLUG: el registro arranca "
+        "sin ADMIN y las altas PENDING no podrán autorizarse"
+    )
 
 
 async def respond(chat_id: int, text: str, task: str) -> tuple[str, bool]:
@@ -134,6 +153,23 @@ async def handle(update: dict) -> None:
         return
 
     log.info("task=%s in chat=%s text=%r", task, chat_id, text[:120])
+
+    # v3-FR-11a: puerta de identidad antes que Jane. Desconocido → PENDING,
+    # PENDING → aviso, ADMIN → comandos (/pendientes, /autorizar); si la
+    # puerta no atiende el mensaje (None), el flujo sigue a Jane intacto.
+    # La puerta nunca tumba el loop ni el mensaje (02a).
+    sender = message.get("from") or {}
+    try:
+        handled = await identity_gate(identity, sender, text, task)
+    except Exception:
+        log.exception("task=%s la puerta de identidad falló; sigue a Jane", task)
+        handled = None
+    if handled is not None:
+        try:
+            await telegram.send_message(chat_id, handled)
+        except TelegramError as e:
+            log.error("task=%s fallo al enviar aviso de identidad: %s", task, e)
+        return
 
     try:
         reply, clean = await respond(chat_id, text, task)

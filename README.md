@@ -115,6 +115,30 @@ contratos del substrado; el payload se construye clave a clave).
 - [x] Mensaje general en 1:1 lo atiende Jane (verificado E2E en docker-dev, 22 dic 2026)
 - [ ] Cero dependencia de CrewAI en el edge (guarda test_no_crewai)
 
+## v3-FR-11a: registro de identidad (#187)
+
+- **Registro local** `src/bot/identity.py`: mapeo `telegram_id→entity_id`
+  con estados PENDING (alta pedida) y ADMIN (autorizado). La entidad nace
+  en el substrato solo con la autorización de un ADMIN
+  (`coreai_register_entity`, origin=runtime).
+- **Puerta en `main.py`** (`src/bot/identity_gate.py`): un desconocido que
+  escribe 1:1 queda PENDING con aviso; un PENDING recibe aviso de que sigue
+  pendiente; un ADMIN tiene los comandos `/pendientes` (catálogo de altas) y
+  `/autorizar <telegram_id>`. Todo lo demás vuelve a Jane intacto.
+- **Bootstrap del primer ADMIN**: `IDENTITY_ADMIN_TG` +
+  `IDENTITY_ADMIN_SLUG` en el `.env` (raíz de confianza local; el primer
+  ADMIN no puede nacer de una alta runtime). Persistencia JSON opcional con
+  `IDENTITY_REGISTRY_PATH`.
+- **Tests**: `tests/test_identity.py` + `tests/test_identity_gate.py`.
+
+### DoD de v3-FR-11a
+
+- [x] Tests herméticos verdes (registro + puerta, mock del contrato
+      `coreai_register_entity`)
+- [ ] E2E en docker-dev: desconocido → PENDING; ADMIN `/pendientes` +
+      `/autorizar` → entidad con `origin=runtime`; el siguiente dispatch
+      resuelve `entity_id`
+
 ## DoD de v3-FR-01
 
 - [ ] `docker compose up` levanta edge + coreAI sin credenciales GCP
