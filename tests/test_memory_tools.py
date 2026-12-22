@@ -57,7 +57,10 @@ async def test_save_traduce_a_dispatch_vectorize_event():
     mt, client = _memory_tools()
     client.call.return_value = json.dumps(DISPATCH)
 
-    ok, text = await mt.execute(_call("memory_save", {"texto": "El jueves hay que llamar a Natalia"}), task="t1")
+    ok, text = await mt.execute(
+        _call("memory_save", {"texto": "El jueves hay que llamar a Natalia"}),
+        task="t1", entity="david", actor="@david",
+    )
 
     assert ok is True
     assert DISPATCH["task_id"] in text
@@ -65,7 +68,8 @@ async def test_save_traduce_a_dispatch_vectorize_event():
         "coreai_dispatch_task",
         {"task_type": "vectorize_event",
          "task_payload": {"content": "El jueves hay que llamar a Natalia",
-                          "project": "lifeos"}},
+                          "project": "lifeos"},
+         "entity": "david", "actor": "@david"},
         "t1",
     )
 
@@ -78,11 +82,19 @@ async def test_save_arg_extra_del_modelo_nunca_llega_al_substrato():
     mt, client = _memory_tools()
     client.call.return_value = json.dumps(DISPATCH)
 
-    ok, _ = await mt.execute(_call("memory_save", {"texto": "dato", "urgente": True}), task="t1")
+    ok, _ = await mt.execute(
+        _call("memory_save", {"texto": "dato", "urgente": True,
+                              "entity": "fake", "actor": "fake"}),
+        task="t1", entity="david", actor="@david",
+    )
 
     assert ok is True
     _name, args, _task = client.call.await_args.args
+    assert set(args.keys()) == {"task_type", "task_payload", "entity", "actor"}
     assert set(args["task_payload"].keys()) == {"content", "project"}
+    assert args["entity"] == "david"
+    assert args["actor"] == "@david"
+    assert "actor" not in args["task_payload"]
 
 
 @pytest.mark.asyncio
@@ -141,7 +153,10 @@ async def test_fallo_de_substrato_se_devuelve_como_tool_error():
     client.call.side_effect = SubstrateError("core-mcp caído")
     mt, _ = _memory_tools(client)
 
-    ok, text = await mt.execute(_call("memory_save", {"texto": "dato"}), task="t3")
+    ok, text = await mt.execute(
+        _call("memory_save", {"texto": "dato"}), task="t3",
+        entity="david", actor="@david",
+    )
 
     assert ok is False
     assert "core-mcp caído" in text
@@ -154,7 +169,10 @@ async def test_respuesta_de_dispatch_malformada_es_falso():
     client.call.return_value = "esto no es JSON del substrato"
     mt, _ = _memory_tools(client)
 
-    ok, text = await mt.execute(_call("memory_save", {"texto": "dato"}), task="t3")
+    ok, text = await mt.execute(
+        _call("memory_save", {"texto": "dato"}), task="t3",
+        entity="david", actor="@david",
+    )
 
     assert ok is False
     assert "forma inesperada" in text
@@ -176,4 +194,14 @@ async def test_tool_alucinada_fuera_de_superficie_se_rebota():
     ok, text = await mt.execute(_call("coreai_retry_failed_task", {"task_id": "x"}), task="t5")
     assert ok is False
     assert "desconocida" in text
+    client.call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_save_sin_identidad_no_abre_canal():
+    """Sin entity+actor resueltos no hay dispatch implícito a system_default."""
+    mt, client = _memory_tools()
+    ok, text = await mt.execute(_call("memory_save", {"texto": "dato"}), task="t6")
+    assert ok is False
+    assert "entidad" in text or "actor" in text
     client.call.assert_not_awaited()

@@ -8,8 +8,7 @@ Responsabilidades:
   del username de Telegram si pasa el contrato del substrato; si no, fallback
   determinista user_<telegram_id>.
 - PENDING que insiste → aviso de que sigue pendiente (no se despacha a Jane:
-  sin entidad resuelta no hay identidad que despachar; el stamp entity+actor
-  llega con el 11b, #188).
+  sin entidad resuelta no hay identidad que despachar).
 - ADMIN → comandos de gobernanza: /pendientes (catálogo de altas) y
   /autorizar <telegram_id> (nace la entidad con origin=runtime). Cualquier
   otro mensaje de un ADMIN vuelve a Jane (None).
@@ -45,6 +44,34 @@ def label_de(sender: dict) -> str | None:
     parts = [sender.get("first_name"), sender.get("last_name")]
     name = " ".join(p for p in parts if p).strip()
     return name or None
+
+
+def actor_para(sender: dict) -> str:
+    """Identifica al hablante para el actor del dispatch.
+
+    El username va con @ para no confundirlo con el slug de entidad; sin
+    username se usa el telegram_id, estable aunque cambie el nombre.
+    """
+    username = (sender.get("username") or "").strip()
+    if username:
+        return ("@" + username.lstrip("@"))[:128]
+    telegram_id = sender.get("id")
+    return f"telegram_{telegram_id}" if telegram_id is not None else "desconocido"
+
+
+def dispatch_context(registry: IdentityRegistry, sender: dict) -> dict[str, str] | None:
+    """Contexto de dispatch para un ADMIN resuelto; None si no hay entidad.
+
+    La entity viaja como slug del registro y coreAI la resuelve a entity_id;
+    el actor identifica al hablante. Ninguno viaja dentro de task_payload.
+    """
+    telegram_id = sender.get("id")
+    if telegram_id is None:
+        return None
+    record = registry.resolve(int(telegram_id))
+    if record is None or not record.is_admin:
+        return None
+    return {"entity": record.slug, "actor": actor_para(sender)}
 
 
 def _es_comando(text: str, cmd: str) -> bool:

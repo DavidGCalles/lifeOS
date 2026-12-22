@@ -10,7 +10,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.bot.identity import IdentityError, IdentityRegistry, STATUS_ADMIN, STATUS_PENDING
-from src.bot.identity_gate import gate, label_de, slug_para
+from src.bot.identity_gate import (
+    actor_para, dispatch_context, gate, label_de, slug_para,
+)
 
 ADMIN_TG = 1000
 NEW_TG = 2000
@@ -163,3 +165,21 @@ def test_bootstrap_admin_slug_invalido_rebota():
     reg = IdentityRegistry()
     with pytest.raises(IdentityError):
         reg.bootstrap_admin(ADMIN_TG, "No Vale!")
+
+
+# --- contexto de dispatch entity+actor (#188) ----------------------------
+
+def test_actor_identifica_al_hablante():
+    assert actor_para(_sender(username="gabi")) == "@gabi"
+    assert actor_para(_sender(username="@gabi")) == "@gabi"
+    assert actor_para(_sender(username=None)) == f"telegram_{NEW_TG}"
+
+
+def test_dispatch_context_solo_para_admin_resuelto():
+    reg = _registry()
+    ctx = dispatch_context(reg, {"id": ADMIN_TG, "username": "david"})
+    assert ctx == {"entity": "david", "actor": "@david"}
+    assert dispatch_context(reg, _sender()) is None
+    reg.enroll(NEW_TG, "gabi")
+    assert dispatch_context(reg, _sender()) is None
+    assert dispatch_context(reg, {"username": "sin-id"}) is None
