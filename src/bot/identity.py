@@ -289,3 +289,33 @@ class IdentityRegistry:
             self._save()
             log.info("baja de identidad: telegram_id=%s", telegram_id)
         return existed
+
+    def bootstrap_admin(self, telegram_id: int, slug: str) -> IdentityRecord:
+        """Raíz de confianza local del primer ADMIN (equivalente al YAML del
+        substrato): el primer ADMIN NO puede nacer de una alta runtime.
+        Idempotente y sin sobrescribir: si el telegram_id ya tiene registro,
+        se devuelve tal cual; si el slug lo reclama otro telegram_id,
+        IdentityError determinista. El entity_id de este ADMIN no nace aquí:
+        se resuelve en el 11b (#188) o vía el YAML del despliegue."""
+        telegram_id = int(telegram_id)
+        if not SLUG_PATTERN.fullmatch(slug or ""):
+            raise IdentityError(
+                f"El slug {slug!r} no pasa el contrato del substrato "
+                "([a-z0-9_-], máx 64): bootstrap cancelado."
+            )
+        existing = self._records.get(telegram_id)
+        if existing:
+            return self._as_record(telegram_id, existing)
+        for other in self._all_records():
+            if other.slug == slug:
+                raise IdentityError(
+                    f"El slug {slug!r} ya está reclamado por otro "
+                    "telegram_id: bootstrap cancelado. Slugs reclamados: "
+                    f"{_catalog(self._all_records())}."
+                )
+        rec = {"status": STATUS_ADMIN, "slug": slug, "label": None,
+               "entity_id": None}
+        self._records[telegram_id] = rec
+        self._save()
+        log.info("bootstrap ADMIN: telegram_id=%s slug=%r", telegram_id, slug)
+        return self._as_record(telegram_id, rec)
