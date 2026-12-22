@@ -1,6 +1,7 @@
 """edge-bot — v3-FR-02a + v3-FR-02b + v3-FR-04 + v3-FR-11a: loop E2E con
-memoria vía dispatch, Jane por defecto con prompt nativo y puerta de
-identidad (registro telegram_id→entidad, #187).
+memoria vía dispatch, Jane por defecto con prompt nativo, puerta de
+identidad (registro telegram_id→entidad, #187) y dispatch con entity+actor
+(#188).
 
 Telegram 1:1 → Jane (prompt nativo en src/bot/prompts.py; la carpeta
 personas/ ya no existe en esta rama) → LLM vía gateway de coreAI
@@ -24,7 +25,7 @@ from fastapi import FastAPI
 from .config import load_settings
 from .ephemeral_memory import EphemeralMemory
 from .identity import IdentityError, IdentityRegistry
-from .identity_gate import gate as identity_gate
+from .identity_gate import dispatch_context, gate as identity_gate
 from .llm import GatewayLLM, LLMError
 from .mcp import CoreMCPClient
 from .memory_tools import EDGE_TOOLS, MemoryTools
@@ -80,7 +81,9 @@ else:
     )
 
 
-async def respond(chat_id: int, text: str, task: str) -> tuple[str, bool]:
+async def respond(
+    chat_id: int, text: str, task: str, dispatch_ctx: dict[str, str] | None
+) -> tuple[str, bool]:
     """LLM + loop de function calling bounded. Devuelve (respuesta, limpia).
 
     limpia=False → alguna tool falló: el turno NO se registra en la ventana
@@ -122,8 +125,12 @@ async def respond(chat_id: int, text: str, task: str) -> tuple[str, bool]:
             "content": msg.get("content") or "",
             "tool_calls": msg["tool_calls"],
         })
+        entity = dispatch_ctx.get("entity") if dispatch_ctx else None
+        actor = dispatch_ctx.get("actor") if dispatch_ctx else None
         for call in calls:
-            ok, result = await memory_tools.execute(call, task)
+            ok, result = await memory_tools.execute(
+                call, task, entity=entity, actor=actor
+            )
             if not ok:
                 clean = False
             messages.append({
@@ -171,8 +178,9 @@ async def handle(update: dict) -> None:
             log.error("task=%s fallo al enviar aviso de identidad: %s", task, e)
         return
 
+    dispatch_ctx = dispatch_context(identity, sender)
     try:
-        reply, clean = await respond(chat_id, text, task)
+        reply, clean = await respond(chat_id, text, task, dispatch_ctx)
     except LLMError as e:
         log.error("task=%s fallo LLM: %s", task, e)
         await telegram.send_message(

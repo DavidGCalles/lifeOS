@@ -5,7 +5,8 @@ contratos del substrato por MCP (diseño aprobado en el issue):
 
     memory_save(texto)      → coreai_dispatch_task
                               {task_type: vectorize_event,
-                               task_payload: {content, project}}
+                               task_payload: {content, project},
+                               entity, actor}  # identidad en el SOBRE (#188)
     memory_recall(consulta) → coreai_search_context
                               {query, project}
 
@@ -105,7 +106,9 @@ class MemoryTools:
         self._client = client
         self._project = project
 
-    async def execute(self, call: dict, task: str = "-") -> tuple[bool, str]:
+    async def execute(
+        self, call: dict, task: str = "-", *, entity: str | None = None, actor: str | None = None
+    ) -> tuple[bool, str]:
         """Ejecuta UN tool_call del LLM. Devuelve (ok, texto_para_el_modelo).
 
         ok=False → fallo de tool: el texto del resultado se lo dice al
@@ -143,6 +146,25 @@ class MemoryTools:
         raw_args = raw_args.strip()
 
         try:
+            if name == "memory_save":
+                if not isinstance(entity, str) or not entity.strip():
+                    return False, (
+                        "No hay entidad resuelta para este mensaje: "
+                        "no se despacha a la memoria."
+                    )
+                if not isinstance(actor, str) or not actor.strip():
+                    return False, (
+                        "No hay actor resuelto para este mensaje: "
+                        "no se despacha a la memoria."
+                    )
+                if len(actor.strip()) > 128:
+                    return False, (
+                        "El actor supera el techo de 128 caracteres: "
+                        "no se despacha a la memoria."
+                    )
+                return True, await dispatch(
+                    raw_args, task, entity=entity.strip(), actor=actor.strip()
+                )
             return True, await dispatch(raw_args, task)
         except SubstrateError as e:
             log.error("task=%s tool=%s fallo de substrato: %s", task, name, e)
@@ -160,13 +182,22 @@ class MemoryTools:
 
     # --- memory_save -----------------------------------------------
 
-    async def _tool_memory_save(self, texto: str, task: str) -> str:
+    async def _tool_memory_save(
+        self, texto: str, task: str, *, entity: str, actor: str
+    ) -> str:
         # payload construido clave a clave (extra=forbid en el contrato):
         # argumentos de más del modelo NUNCA llegan al substrato
         payload = {"content": texto, "project": self._project}
+        # Identidad en el SOBRE del dispatch, jamás dentro de task_payload
+        # (VectorizeEventPayload es extra=forbid, patrón ADR-012 D6).
         raw = await self._client.call(
             "coreai_dispatch_task",
-            {"task_type": "vectorize_event", "task_payload": payload},
+            {
+                "task_type": "vectorize_event",
+                "task_payload": payload,
+                "entity": entity,
+                "actor": actor,
+            },
             task,
         )
         try:
