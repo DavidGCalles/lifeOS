@@ -1,7 +1,7 @@
 """Tests herméticos de la puerta de identidad — v3-FR-11a (#187).
 
-El objeto bajo test es la Traducción Telegram↔registro (identity_gate.py):
--desconocido → PENDING, PENDING → aviso, ADMIN → /pendientes y /autorizar.
+El objeto bajo test es la traducción Telegram↔registro (identity_gate.py):
+desconocido → PENDING, PENDING → aviso, ADMIN → /pendientes y /autorizar.
 El cliente MCP va mockeado (AsyncMock): sin red y sin coreAI corriendo.
 """
 import json
