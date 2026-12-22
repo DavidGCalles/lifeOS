@@ -1,6 +1,6 @@
 """edge-bot — v3-FR-02a + v3-FR-02b + v3-FR-04 + v3-FR-11a: loop E2E con
-memoria vía dispatch, Jane por defecto con prompt nativo (cero CrewAI) y
-puerta de identidad (registro telegram_id→entidad, #187).
+memoria vía dispatch, Jane por defecto con prompt nativo y puerta de
+identidad (registro telegram_id→entidad, #187).
 
 Telegram 1:1 → Jane (prompt nativo en src/bot/prompts.py; la carpeta
 personas/ ya no existe en esta rama) → LLM vía gateway de coreAI
