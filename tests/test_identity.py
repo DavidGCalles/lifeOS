@@ -75,7 +75,9 @@ def test_baja_quita_el_mapeo_y_es_idempotente():
 
 @pytest.mark.asyncio
 async def test_authorize_nace_entidad_y_pasa_a_admin():
-    reg = _registry()
+    client = AsyncMock()
+    client.call.return_value = _registered_response()
+    reg = _registry(client)
     reg.enroll(NEW_TG, NEW_SLUG)
     (await reg.authorize(ADMIN_TG, NEW_TG, task="t1"))
 
