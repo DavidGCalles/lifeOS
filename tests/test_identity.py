@@ -134,7 +134,7 @@ async def test_authorize_solo_por_admin_local():
 async def test_authorize_de_objetivo_sin_alta_rebota():
     reg = _registry()
 
-    with pytest.raises(IdentityError, match="solo se autoriza una alta PENDING"):
+    with pytest.raises(IdentityError, match="Solo se autoriza una alta PENDING"):
         await reg.authorize(ADMIN_TG, NEW_TG, task="t5")
 
 
