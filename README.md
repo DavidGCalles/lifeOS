@@ -139,6 +139,27 @@ contratos del substrado; el payload se construye clave a clave).
       `/autorizar` → entidad con `origin=runtime`; el siguiente dispatch
       resuelve `entity_id`
 
+## v3-FR-12a: recall con owner por defecto + fusión familiar (#184)
+
+- **Recall 1:1 con identidad**: `memory_recall` exige entidad resuelta (la
+  puerta del 11a garantiza que a Jane solo llegan ADMIN) y lanza DOS
+  dispatches a `coreai_search_context`: uno con `owner` = entidad del
+  hablante (memoria propia) y otro con `owner` = entidad familiar
+  (`LIFEOS_FAMILY_ENTITY`, default `familia`). Fusión con dedupe por
+  `point_id` y merge global ordenado por similitud.
+- **El edge NO filtra por visibilidad** (ADR-018): cada dispatch solo ve
+  lo que su `owner` autoriza; el filtro `owner` del substrato
+  (ADR-012-005) es el que impide ver lo privado. Sin entidad resuelta no
+  hay búsqueda (nada implícito a `system_default`).
+- **Tests**: `tests/test_memory_tools.py` (dos dispatches con owner
+  distinto, fusión con dedupe, owner por defecto = entidad del hablante).
+
+### DoD de v3-FR-12a
+
+- [ ] Tests herméticos verdes (mock del contrato `RecallTextRequest`)
+- [ ] E2E en docker-dev: un recuerdo familiar y uno propio se recuperan
+      ambos en 1:1 (pendiente de David, junto con el 12c #177)
+
 ## DoD de v3-FR-01
 
 - [ ] `docker compose up` levanta edge + coreAI sin credenciales GCP
