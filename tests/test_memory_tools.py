@@ -1,10 +1,14 @@
-"""Tests herméticos de la traducción de borde — v3-FR-02b (#169).
+"""Tests herméticos de la traducción de borde — v3-FR-02b (#169) + v3-FR-12a (#184).
 
 El objeto bajo test es la CAPA DE TRADUCCIÓN (persona → substrato), NO el
 transporte: el cliente MCP va mockeado (AsyncMock), sin red y sin coreAI
 corriendo. El contrato del substrato contra el que se traduce es público
 en su propia superficie (coreai_dispatch_task / coreai_search_context,
 contratos VECTORIZE_EVENT y RecallTextRequest extra=forbid).
+
+Desde v3-FR-12a (#184) el recall 1:1 son DOS dispatches (owner = entidad
+del hablante + owner = entidad familiar) con fusión dedupe por point_id:
+estos tests fijan esa fusión y el owner por defecto.
 
 Estos tests son el canario del mapeo: si el substrato cambia su
 contrato (o la traducción se descamina), el fallo salta aquí en lugar de
@@ -21,9 +25,9 @@ DISPATCH = {"task_id": "7f1b2c3d-0000-4000-8000-000000000001",
             "session_id": "sess-1", "status": "PENDING"}
 
 
-def _memory_tools(client=None):
+def _memory_tools(client=None, family="familia"):
     client = client or AsyncMock()
-    return MemoryTools(client, project="lifeos"), client
+    return MemoryTools(client, project="lifeos", family_entity=family), client
 
 
 def _call(name, arguments) -> dict:
@@ -48,6 +52,15 @@ def test_schemas_declaran_argumento_y_closed_properties():
         schema = tool["function"]["parameters"]
         assert schema["additionalProperties"] is False
         assert len(schema["required"]) == 1
+
+
+def test_recall_declara_memoria_propia_y_familiar():
+    """La descripción que ve el modelo menciona ambas memorias: Jane debe
+    saber que el recall ya viene fusionado (no hay que pedir dos cosas)."""
+    recall = next(t for t in EDGE_TOOLS
+                  if t["function"]["name"] == "memory_recall")
+    desc = recall["function"]["description"]
+    assert "propia" in desc and "familiar" in desc
 
 
 # --- memory_save → coreai_dispatch_task --------------------------------
@@ -105,43 +118,174 @@ async def test_save_texto_vacio_no_abre_canal():
     client.call.assert_not_awaited()
 
 
-# --- memory_recall → coreai_search_context ------------------------------
+# --- memory_recall → coreai_search_context ×2 (v3-FR-12a) ---------------
 
-def _hit(content="El jueves hay que llamar a Natalia", score=0.92):
-    return {"point_id": "9c8b7a6d-0000-4000-8000-000000000002",
-            "domain": "system", "score": score, "content": content,
-            "session_id": None, "project": "lifeos"}
+def _hit(content="El jueves hay que llamar a Natalia", score=0.92,
+         owner=None, point_id="9c8b7a6d-0000-4000-8000-000000000002"):
+    return {"point_id": point_id, "domain": "system", "score": score,
+            "content": content, "session_id": None, "project": "lifeos",
+            "owner": owner}
 
 
 @pytest.mark.asyncio
-async def test_recall_traduce_a_search_y_formatea_hits():
+async def test_recall_dos_dispatches_owner_propio_y_familiar():
+    """v3-FR-12a: el recall 1:1 son DOS búsquedas — owner = entidad del
+    hablante (memoria propia) y owner = entidad familiar (fusión), con el
+    payload del contrato RecallTextRequest (extra=forbid, con owner)."""
     mt, client = _memory_tools()
-    client.call.return_value = json.dumps({"hits": [_hit()]})
+    propio = json.dumps({"hits": [
+        _hit(content="Mi número es 600111222", score=0.91,
+             owner="david", point_id="p-1")]})
+    familiar = json.dumps({"hits": [
+        _hit(content="La boda de la prima es en mayo", score=0.88,
+             owner="familia", point_id="p-2")]})
+    client.call.side_effect = [propio, familiar]
 
-    ok, text = await mt.execute(_call("memory_recall", {"consulta": "a quién tengo que llamar"}), task="t2")
-
-    assert ok is True
-    assert "llamar a Natalia" in text
-    assert "0.92" in text
-    client.call.assert_awaited_once_with(
-        "coreai_search_context",
-        {"query": "a quién tengo que llamar", "project": "lifeos", "top_k": 5},
-        "t2",
+    ok, text = await mt.execute(
+        _call("memory_recall", {"consulta": "qué tengo apuntado"}),
+        task="t2", entity="david",
     )
 
+    assert ok is True
+    assert "600111222" in text and "boda" in text
+    assert client.call.await_count == 2
+    first = client.call.await_args_list[0].args
+    second = client.call.await_args_list[1].args
+    assert first[0] == "coreai_search_context"
+    assert second[0] == "coreai_search_context"
+    assert first[1]["owner"] == "david"
+    assert second[1]["owner"] == "familia"
+    for _n, args, _t in (first, second):
+        assert set(args.keys()) == {"query", "project", "owner", "top_k"}
+
 
 @pytest.mark.asyncio
-async def test_recall_sin_hits_es_no_match_honesto_no_fallo():
-    """Lista vacía = la memoria no miente con resultados flojos (umbral del
-    substrato): ok=True y el modelo recibe la orden de no inventar."""
+async def test_recall_dedupe_por_point_id():
+    """Un mismo point_id devuelto por ambos owners se fusiona en UN
+    registro: la fusión deduplica por id de punto (DoD del 12a)."""
+    mt, client = _memory_tools()
+    mismo = _hit(content="El mismo dato", score=0.9, point_id="p-x")
+    client.call.side_effect = [
+        json.dumps({"hits": [mismo]}),
+        json.dumps({"hits": [dict(mismo)]}),
+    ]
+
+    ok, text = await mt.execute(
+        _call("memory_recall", {"consulta": "x"}), task="t2", entity="david",
+    )
+
+    assert ok is True
+    assert text.count("El mismo dato") == 1
+
+
+@pytest.mark.asyncio
+async def test_recall_fusion_global_ordenada_por_similitud():
+    """El merge es global: un hit familiar con más similitud sale antes
+    que uno propio con menos, sin importar el orden de los dispatches."""
+    mt, client = _memory_tools()
+    client.call.side_effect = [
+        json.dumps({"hits": [_hit(content="recuerdo propio flojo",
+                                  score=0.80, owner="david",
+                                  point_id="p-a")]}),
+        json.dumps({"hits": [_hit(content="recuerdo familiar fuerte",
+                                  score=0.95, owner="familia",
+                                  point_id="p-b")]}),
+    ]
+
+    ok, text = await mt.execute(
+        _call("memory_recall", {"consulta": "x"}), task="t2", entity="david",
+    )
+
+    assert ok is True
+    assert text.index("recuerdo familiar fuerte") < text.index(
+        "recuerdo propio flojo")
+
+
+@pytest.mark.asyncio
+async def test_recall_owner_familia_es_un_solo_dispatch():
+    """Si el hablante YA es la entidad familiar, no hay fusión que hacer:
+    un único dispatch (defensa contra duplicar el mismo owner)."""
+    mt, client = _memory_tools()
+    client.call.return_value = json.dumps({"hits": [
+        _hit(content="recuerdo familiar", score=0.9,
+             owner="familia", point_id="p-f")]})
+
+    ok, text = await mt.execute(
+        _call("memory_recall", {"consulta": "x"}), task="t2",
+        entity="familia",
+    )
+
+    assert ok is True
+    assert "recuerdo familiar" in text
+    client.call.assert_awaited_once()
+    _n, args, _t = client.call.await_args.args
+    assert args["owner"] == "familia"
+
+
+@pytest.mark.asyncio
+async def test_recall_formatea_hits_con_procedencia():
+    """Cada hit lleva su similitud y, si el punto viene estampado, el
+    owner: Jane cita el dato y sabe de qué memoria viene."""
+    mt, client = _memory_tools()
+    client.call.side_effect = [
+        json.dumps({"hits": [_hit(content="dato propio", score=0.91,
+                                  owner="david", point_id="p-1")]}),
+        json.dumps({"hits": [_hit(content="dato familiar", score=0.88,
+                                  owner="familia", point_id="p-2")]}),
+    ]
+
+    ok, text = await mt.execute(
+        _call("memory_recall", {"consulta": "x"}), task="t2", entity="david",
+    )
+
+    assert ok is True
+    assert "similitud 0.91" in text
+    assert "memoria de david" in text
+    assert "memoria de familia" in text
+
+
+@pytest.mark.asyncio
+async def test_recall_sin_hits_en_ambos_owners_es_no_match_honesto():
+    """Listas vacías en los dos dispatches = la memoria no miente con
+    resultados flojos: ok=True y el modelo recibe la orden de no inventar."""
     mt, client = _memory_tools()
     client.call.return_value = json.dumps({"hits": []})
 
-    ok, text = await mt.execute(_call("memory_recall", {"consulta": "x"}), task="t2")
+    ok, text = await mt.execute(
+        _call("memory_recall", {"consulta": "x"}), task="t2", entity="david",
+    )
 
     assert ok is True
     assert "Sin resultados" in text
     assert "NO inventes" in text
+    assert client.call.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_recall_sin_entidad_no_abre_canal():
+    """v3-FR-12a: sin entidad resuelta no hay owner que acote la memoria —
+    una búsqueda global vería lo ajeno. Nada implícito: tool error."""
+    mt, client = _memory_tools()
+    ok, text = await mt.execute(
+        _call("memory_recall", {"consulta": "x"}), task="t6",
+    )
+    assert ok is False
+    assert "entidad" in text
+    client.call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_recall_respuesta_malformada_es_falso():
+    client = AsyncMock()
+    client.call.return_value = "esto no es JSON del substrato"
+    mt, _ = _memory_tools(client)
+
+    ok, text = await mt.execute(
+        _call("memory_recall", {"consulta": "x"}), task="t3", entity="david",
+    )
+
+    assert ok is False
+    assert "forma inesperada" in text
 
 
 # --- fallos: NINGÚN path lanza, el loop es inmortal ---------------------

@@ -7,8 +7,9 @@ contratos del substrato por MCP (diseño aprobado en el issue):
                               {task_type: vectorize_event,
                                task_payload: {content, project},
                                entity, actor}  # identidad en el SOBRE (#188)
-    memory_recall(consulta) → coreai_search_context
-                              {query, project}
+    memory_recall(consulta) → coreai_search_context ×2 (#184)
+                              {query, project, owner}
+                              owners: entidad del hablante + familia
 
 La persona NO ve la superficie cruda de core-mcp (6 tools, admin de DLQ
 incluido): el edge curar su superficie es parte de ser dueño del loop
@@ -73,7 +74,8 @@ EDGE_TOOLS = [
         "function": {
             "name": "memory_recall",
             "description": (
-                "Recupera de la memoria persistente lo guardado o dicho "
+                "Recupera de la memoria persistente (la propia del "
+                "hablante y la familiar compartida) lo guardado o dicho "
                 "antes. Úsala cuando el usuario pregunte por algo anterior "
                 "(«¿qué te dije de...?», «¿te acuerdas de...?», «¿qué "
                 "tengo pendiente de...?») o cuando un hecho previo sea "
@@ -102,9 +104,12 @@ class MemoryTools:
     """Ejecutor de las 2 tools de borde. Recibe el cliente MCP inyectado
     (testable: el transporte se mockea), no sabe nada de Telegram ni del LLM."""
 
-    def __init__(self, client, project: str):
+    def __init__(self, client, project: str, family_entity: str = "familia"):
         self._client = client
         self._project = project
+        # v3-FR-12a (#184): slug de la entidad familiar, segundo owner del
+        # recall 1:1 (la fusión propia+familiar es negocio del edge)
+        self._family = family_entity
 
     async def execute(
         self, call: dict, task: str = "-", *, entity: str | None = None, actor: str | None = None
@@ -146,12 +151,16 @@ class MemoryTools:
         raw_args = raw_args.strip()
 
         try:
+            if not isinstance(entity, str) or not entity.strip():
+                # v3-FR-12a: el recall TAMBIÉN exige entidad resuelta —
+                # sin owner no hay memoria acotada y una búsqueda global
+                # vería lo ajeno: nada implícito a system_default
+                return False, (
+                    "No hay entidad resuelta para este mensaje: "
+                    "no se despacha a la memoria."
+                )
+            entity = entity.strip()
             if name == "memory_save":
-                if not isinstance(entity, str) or not entity.strip():
-                    return False, (
-                        "No hay entidad resuelta para este mensaje: "
-                        "no se despacha a la memoria."
-                    )
                 if not isinstance(actor, str) or not actor.strip():
                     return False, (
                         "No hay actor resuelto para este mensaje: "
@@ -163,9 +172,9 @@ class MemoryTools:
                         "no se despacha a la memoria."
                     )
                 return True, await dispatch(
-                    raw_args, task, entity=entity.strip(), actor=actor.strip()
+                    raw_args, task, entity=entity, actor=actor.strip()
                 )
-            return True, await dispatch(raw_args, task)
+            return True, await dispatch(raw_args, task, entity=entity)
         except SubstrateError as e:
             log.error("task=%s tool=%s fallo de substrato: %s", task, name, e)
             return False, (
@@ -226,36 +235,66 @@ class MemoryTools:
 
     # --- memory_recall ---------------------------------------------
 
-    async def _tool_memory_recall(self, consulta: str, task: str) -> str:
-        raw = await self._client.call(
-            "coreai_search_context",
-            # RecallTextRequest es extra=forbid: solo claves del contrato
-            {"query": consulta, "project": self._project, "top_k": RECALL_TOP_K},
-            task,
+    async def _tool_memory_recall(
+        self, consulta: str, task: str, *, entity: str
+    ) -> str:
+        # v3-FR-12a (#184): en 1:1 el recall funde la memoria PROPIA del
+        # hablante (owner = entidad resuelta por la puerta del 11a) con la
+        # FAMILIAR (owner = entidad familiar): dos dispatches, dedupe por
+        # point_id y merge global ordenado por similitud. El edge NO
+        # filtra por visibilidad (ADR-018): cada dispatch solo VE lo que
+        # su owner autoriza — el filtro owner del substrato (ADR-012-005)
+        # es el que impide que lo privado ajeno llegue a Jane.
+        owners = [entity] if entity == self._family else [entity, self._family]
+        merged: dict[str, dict] = {}
+        for owner in owners:
+            raw = await self._client.call(
+                "coreai_search_context",
+                # RecallTextRequest es extra=forbid: solo claves del
+                # contrato, ahora con el owner que acota la búsqueda
+                {"query": consulta, "project": self._project,
+                 "owner": owner, "top_k": RECALL_TOP_K},
+                task,
+            )
+            try:
+                hits = json.loads(raw).get("hits") or []
+            except (ValueError, TypeError) as e:
+                raise SubstrateError(
+                    f"respuesta de recall con forma inesperada: "
+                    f"{type(e).__name__}: {e} — raw: {raw[:200]}"
+                ) from e
+            for hit in hits:
+                # dedupe por id de punto: un mismo punto solo cruza ambos
+                # dispatches si un owner incluye al otro (defensa)
+                pid = hit.get("point_id")
+                key = pid if pid else f"{owner}:{len(merged)}"
+                merged.setdefault(key, hit)
+        results = sorted(
+            merged.values(),
+            key=lambda h: (h.get("score") is None, -(h.get("score") or 0.0)),
         )
-        try:
-            hits = json.loads(raw).get("hits") or []
-        except (ValueError, TypeError) as e:
-            raise SubstrateError(
-                f"respuesta de recall con forma inesperada: "
-                f"{type(e).__name__}: {e} — raw: {raw[:200]}"
-            ) from e
-        if not hits:
+        if not results:
             # no-match honesto del substrato (umbral 0.7): lista vacía NO
             # es fallo — la memoria no miente con resultados flojos
-            log.info("task=%s memory_recall sin resultados: %r", task, consulta[:80])
+            log.info(
+                "task=%s memory_recall sin resultados para %r (owners=%s)",
+                task, consulta[:80], owners,
+            )
             return (
                 "Sin resultados en la memoria persistente para esa "
                 "consulta. Dilo tal cual; NO inventes recuerdos."
             )
         lines = []
-        for hit in hits:
+        for hit in results:
             content = (hit.get("content") or "").strip() or "(sin texto)"
             score = hit.get("score")
             score_txt = f"{score:.2f}" if isinstance(score, (int, float)) else "?"
-            lines.append(f"- {content} (similitud {score_txt})")
+            hit_owner = hit.get("owner")
+            owner_txt = f", memoria de {hit_owner}" if hit_owner else ""
+            lines.append(f"- {content} (similitud {score_txt}{owner_txt})")
         log.info(
-            "task=%s memory_recall %d hits para %r", task, len(hits), consulta[:80]
+            "task=%s memory_recall %d hits tras fusionar owners=%s para %r",
+            task, len(results), owners, consulta[:80],
         )
         return (
             "La memoria persistente devolvió estos registros:\n"

@@ -21,6 +21,8 @@ class Settings:
     identity_admin_tg: int | None
     identity_admin_slug: str | None
     identity_registry_path: str | None
+    # v3-FR-12a: slug de la entidad familiar (segundo owner del recall 1:1)
+    family_entity: str
 
 
 def load_settings() -> Settings:
@@ -77,4 +79,9 @@ def load_settings() -> Settings:
         identity_admin_tg=int(raw_admin_tg) if raw_admin_tg else None,
         identity_admin_slug=raw_admin_slug or None,
         identity_registry_path=identity_registry_path,
+        # v3-FR-12a: fusión familiar del recall (owner-scoping, ADR-018)
+        family_entity=(
+            os.environ.get("LIFEOS_FAMILY_ENTITY", "familia").strip()
+            or "familia"
+        ),
     )

@@ -1,4 +1,4 @@
-"""edge-bot — v3-FR-02a + v3-FR-02b + v3-FR-04 + v3-FR-11a: loop E2E con
+"""edge-bot — v3-FR-02a + v3-FR-02b + v3-FR-04 + v3-FR-11a/11b + v3-FR-12a: loop E2E con
 memoria vía dispatch, Jane por defecto con prompt nativo, puerta de
 identidad (registro telegram_id→entidad, #187) y dispatch con entity+actor
 (#188).
@@ -9,7 +9,9 @@ personas/ ya no existe en esta rama) → LLM vía gateway de coreAI
 tools de borde (memory_save / memory_recall) que se traducen a los
 contratos del substrato por MCP (core-mcp, streamable HTTP): guardar es
 un dispatch (write-then-read: el dispatch aceptado es el acuse), y
-recuperar es el recall síncrono read-only. El edge NO persiste memoria
+recuperar es el recall síncrono read-only — desde v3-FR-12a (#184) el
+recall 1:1 funde lo propio del hablante con lo familiar: dos dispatches
+con owner (dedupe por point_id, merge por similitud). El edge NO persiste memoria
 propia: la ventana efímera es contexto conversacional, la persistencia
 es solo la de coreAI.
 Trazabilidad: cada update se procesa bajo un task-UUID presente en todas
@@ -62,7 +64,9 @@ llm = GatewayLLM(
 transport = PollingTransport(telegram, settings.poll_timeout)
 # v3-FR-02b: canal al substrato + superficie de 2 tools para la persona
 substrate = CoreMCPClient(settings.core_mcp_url)
-memory_tools = MemoryTools(substrate, settings.memory_project)
+memory_tools = MemoryTools(
+    substrate, settings.memory_project, settings.family_entity
+)
 
 # v3-FR-11a: registro local de identidad + bootstrap del primer ADMIN
 # (raíz de confianza local; sin él no hay quien autorice las altas PENDING)
