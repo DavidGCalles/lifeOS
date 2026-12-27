@@ -1,6 +1,6 @@
 """Tools de borde para la persona — v3-FR-02b (#169).
 
-Traducción ACOTADA entre la superficie de la persona (2 tools) y los
+Traducción ACOTADA entre la superficie de la persona (3 tools) y los
 contratos del substrato por MCP (diseño aprobado en el issue):
 
     memory_save(texto)      → coreai_dispatch_task
@@ -10,18 +10,24 @@ contratos del substrato por MCP (diseño aprobado en el issue):
     memory_recall(consulta) → coreai_search_context ×2 (#184)
                               {query, project, owner}
                               owners: entidad del hablante + familia
+    memory_share(texto)     → recall owner=familia (idempotencia, #183)
+                              + coreai_dispatch_task
+                              {task_type: vectorize_event,
+                               task_payload: {content, project},
+                               entity: familia, actor: quien comparte}
 
 La persona NO ve la superficie cruda de core-mcp (6 tools, admin de DLQ
 incluido): el edge curar su superficie es parte de ser dueño del loop
 interactivo (substrate, not a brain). El mapeo fijo acota el rango de
 error del modelo: aunque el LLM alucine argumentos o tools, al substrato
-solo pueden salir estos dos dispatches con payload limpio.
+solo pueden salir estos tres dispatches con payload limpio.
 
 Contratos del substrato [REPO coreAI]: VECTORIZE_EVENT es extra=forbid
 ({content, project, domain, visibility}) y RecallTextRequest también
-(extra=forbid, {query, project, top_k, score_threshold}) — por eso el
-payload SE CONSTRUYE aquí clave a clave: jamás se reenvía el dict crudo
-del modelo.
+(extra=forbid, {query, project, owner, top_k}) — por eso el payload SE
+CONSTRUYE aquí clave a clave: jamás se reenvía el dict crudo del modelo.
+El vínculo shared_from/shared_to del 12b (#183) NO puede viajar en el
+payload (extra=forbid lo rebota): ver la nota de _tool_memory_share.
 
 Semántica write-then-read (ADR-005): el dispatch YA ES el acuse
 (task_id + status); la vectorización real es background del worker y
@@ -97,18 +103,49 @@ EDGE_TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "memory_share",
+            "description": (
+                "Comparte con la memoria familiar un recuerdo ya guardado "
+                "en la propia: crea una copia visible para toda la familia "
+                "(el original privado queda intacto). Úsala cuando el "
+                "usuario pida compartir algo con la familia («comparte "
+                "esto con la familia», «que la familia sepa...»). Pasa el "
+                "texto exacto del recuerdo tal como se guardó, en una "
+                "frase autocontenida; si lo que se comparte no está "
+                "guardado todavía, guárdalo primero con memory_save."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "texto": {
+                        "type": "string",
+                        "description": (
+                            "El recuerdo a compartir, con el texto exacto "
+                            "con el que vive en la memoria."
+                        ),
+                    }
+                },
+                "required": ["texto"],
+                "additionalProperties": False,
+            },
+        },
+    },
 ]
 
 
 class MemoryTools:
-    """Ejecutor de las 2 tools de borde. Recibe el cliente MCP inyectado
+    """Ejecutor de las 3 tools de borde. Recibe el cliente MCP inyectado
     (testable: el transporte se mockea), no sabe nada de Telegram ni del LLM."""
 
     def __init__(self, client, project: str, family_entity: str = "familia"):
         self._client = client
         self._project = project
         # v3-FR-12a (#184): slug de la entidad familiar, segundo owner del
-        # recall 1:1 (la fusión propia+familiar es negocio del edge)
+        # recall 1:1 (la fusión propia+familiar es negocio del edge) y
+        # destino de la copia del 12b (#183)
         self._family = family_entity
 
     async def execute(
@@ -135,14 +172,17 @@ class MemoryTools:
 
         dispatch = getattr(self, f"_tool_{name}", None)
         if dispatch is None:
-            # la superficie es EXACTAMENTE las dos tools: cualquier otra
+            # la superficie es EXACTAMENTE las tres tools: cualquier otra
             # cosa que el modelo alucine no tiene traducción
             return False, (
                 f"Herramienta desconocida: {name!r}. Tu superficie es "
-                "exactamente memory_save y memory_recall."
+                "exactamente memory_save, memory_recall y memory_share."
             )
 
-        raw_args = arguments.get("texto") if name == "memory_save" else arguments.get("consulta")
+        if name in ("memory_save", "memory_share"):
+            raw_args = arguments.get("texto")
+        else:
+            raw_args = arguments.get("consulta")
         if not isinstance(raw_args, str) or not raw_args.strip():
             return False, (
                 f"Falta el argumento de texto de {name} (vacío o de tipo "
@@ -160,7 +200,7 @@ class MemoryTools:
                     "no se despacha a la memoria."
                 )
             entity = entity.strip()
-            if name == "memory_save":
+            if name in ("memory_save", "memory_share"):
                 if not isinstance(actor, str) or not actor.strip():
                     return False, (
                         "No hay actor resuelto para este mensaje: "
@@ -231,6 +271,109 @@ class MemoryTools:
             f"(registro {task_id}, estado {status}; la indexación completa "
             "ocurre en segundo plano, NO la verifiques ni la anuncies). "
             "Confirma al usuario de forma natural."
+        )
+
+    # --- memory_share (v3-FR-12b, #183) -----------------------------
+
+    async def _tool_memory_share(
+        self, texto: str, task: str, *, entity: str, actor: str
+    ) -> str:
+        """Compartir retroactivo a familia: re-dispatch de una COPIA del
+        recuerdo con titularidad familiar (mecanismo 2 del ADR-018).
+
+        La copia nace por el MISMO contrato vectorize_event con el sobre
+        entity=familia: el substrato estampa owner=familia a la escritura
+        (ADR-012-004) y actor=quien comparte queda como traza de
+        procedencia. El original (owner=miembro) NO se toca: multiplicidad
+        deliberada, dos puntos con el mismo content y owners distintos.
+
+        Idempotencia (DoD del 12b: re-compartir no duplica): ANTES de
+        despachar, un recall owner=familia con el propio texto como
+        consulta; si algún hit coincide EXACTO en contenido, el recuerdo
+        ya estaba compartido y NO se despacha copia nueva. Match exacto
+        (no por similitud): un recuerdo parecido pero distinto SÍ se
+        comparte — la similitud alta sola no es duplicado.
+
+        NOTA DE CONTRATO (bloqueo del vínculo metadata): el DoD pide el
+        vínculo original↔copia en metadata (shared_from/shared_to), pero
+        VectorizeEventPayload es extra=forbid ({content, project, domain,
+        visibility}) y el worker del substrato escribe metadata={} para
+        vectorize_event — el vínculo NO puede viajar en el payload ni
+        estamparlo el edge. La traza disponible v1 es el actor de la copia
+        (quien compartió). Estampar shared_from/shared_to exige evolución
+        del substrato coreAI (contrato + handler): decisión de David,
+        documentada en la PR del 12b.
+        """
+        if entity == self._family:
+            # el hablante YA es la entidad familiar: su memoria ya es la
+            # compartida, no hay copia que hacer (defensa del 12a aplicada
+            # al compartir)
+            return (
+                "Ese recuerdo ya vive en la memoria familiar: quien habla "
+                "ES la familia, no hace falta compartirlo. Dilo al "
+                "usuario con naturalidad."
+            )
+        # idempotencia: ¿está ya la copia en la memoria familiar?
+        raw = await self._client.call(
+            "coreai_search_context",
+            # RecallTextRequest es extra=forbid: solo claves del contrato
+            {"query": texto, "project": self._project,
+             "owner": self._family, "top_k": RECALL_TOP_K},
+            task,
+        )
+        try:
+            hits = json.loads(raw).get("hits") or []
+        except (ValueError, TypeError) as e:
+            raise SubstrateError(
+                f"respuesta de recall con forma inesperada: "
+                f"{type(e).__name__}: {e} — raw: {raw[:200]}"
+            ) from e
+        ya_compartido = any(
+            (hit.get("content") or "").strip() == texto for hit in hits
+        )
+        if ya_compartido:
+            log.info(
+                "task=%s memory_share idempotente: la copia familiar ya "
+                "existe para %r — no se despacha duplicado", task, texto[:80],
+            )
+            return (
+                "Ya estaba compartido: la memoria familiar ya contiene ese "
+                "recuerdo exacto, no se ha creado ninguna copia nueva. "
+                "Confírmalo al usuario con naturalidad."
+            )
+        # la copia: mismo contenido, titularidad familiar. El sobre lleva
+        # entity=familia (el substrato estampa owner=familia) y actor=
+        # quien comparte (traza de procedencia de la copia).
+        raw = await self._client.call(
+            "coreai_dispatch_task",
+            {
+                "task_type": "vectorize_event",
+                "task_payload": {"content": texto, "project": self._project},
+                "entity": self._family,
+                "actor": actor,
+            },
+            task,
+        )
+        try:
+            data = json.loads(raw)
+            task_id, status = data["task_id"], data["status"]
+        except (ValueError, KeyError, TypeError) as e:
+            raise SubstrateError(
+                f"respuesta de dispatch con forma inesperada "
+                f"(esperaba task_id y status): {type(e).__name__}: {e} — "
+                f"raw: {raw[:200]}"
+            ) from e
+        log.info(
+            "task=%s memory_share ok: copia familiar aceptada por la "
+            "frontera (substrato task_id=%s status=%s, compartido por %s)",
+            task, task_id, status, actor,
+        )
+        return (
+            f"Compartido: la memoria familiar ha aceptado la copia del "
+            f"recuerdo (registro {task_id}, estado {status}; la indexación "
+            "completa ocurre en segundo plano, NO la verifiques ni la "
+            "anuncies). El original privado queda intacto. Confirma al "
+            "usuario de forma natural."
         )
 
     # --- memory_recall ---------------------------------------------

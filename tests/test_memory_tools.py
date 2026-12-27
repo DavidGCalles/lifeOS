@@ -1,4 +1,4 @@
-"""Tests herméticos de la traducción de borde — v3-FR-02b (#169) + v3-FR-12a (#184).
+"""Tests herméticos de la traducción de borde — v3-FR-02b (#169) + v3-FR-12a (#184) + v3-FR-12b (#183).
 
 El objeto bajo test es la CAPA DE TRADUCCIÓN (persona → substrato), NO el
 transporte: el cliente MCP va mockeado (AsyncMock), sin red y sin coreAI
@@ -9,6 +9,10 @@ contratos VECTORIZE_EVENT y RecallTextRequest extra=forbid).
 Desde v3-FR-12a (#184) el recall 1:1 son DOS dispatches (owner = entidad
 del hablante + owner = entidad familiar) con fusión dedupe por point_id:
 estos tests fijan esa fusión y el owner por defecto.
+
+Desde v3-FR-12b (#183) compartir a familia es un recall owner=familia
+(idempotencia por match exacto) + un re-dispatch de la copia con el sobre
+entity=familia: estos tests fijan esa traducción.
 
 Estos tests son el canario del mapeo: si el substrato cambia su
 contrato (o la traducción se descamina), el fallo salta aquí en lugar de
@@ -40,11 +44,12 @@ def _call(name, arguments) -> dict:
 
 # --- superficie de borde ------------------------------------------------
 
-def test_superficie_exacta_dos_tools():
-    """La persona ve EXACTAMENTE memory_save y memory_recall: nada del
-    catálogo del substrato (6 tools, admin de DLQ incluido) se filtra."""
+def test_superficie_exacta_tres_tools():
+    """La persona ve EXACTAMENTE memory_save, memory_recall y memory_share:
+    nada del catálogo del substrato (6 tools, admin de DLQ incluido) se
+    filtra a la conversación."""
     names = {t["function"]["name"] for t in EDGE_TOOLS}
-    assert names == {"memory_save", "memory_recall"}
+    assert names == {"memory_save", "memory_recall", "memory_share"}
 
 
 def test_schemas_declaran_argumento_y_closed_properties():
@@ -61,6 +66,17 @@ def test_recall_declara_memoria_propia_y_familiar():
                   if t["function"]["name"] == "memory_recall")
     desc = recall["function"]["description"]
     assert "propia" in desc and "familiar" in desc
+
+
+def test_share_declara_compartir_a_familia():
+    """La descripción de memory_share menciona la memoria familiar y pide
+    el texto exacto del recuerdo: Jane comparte lo guardado, no un
+    resumen improvisado."""
+    share = next(t for t in EDGE_TOOLS
+                 if t["function"]["name"] == "memory_share")
+    desc = share["function"]["description"]
+    assert "familia" in desc and "familiar" in desc
+    assert "exacto" in desc
 
 
 # --- memory_save → coreai_dispatch_task --------------------------------
@@ -286,6 +302,184 @@ async def test_recall_respuesta_malformada_es_falso():
 
     assert ok is False
     assert "forma inesperada" in text
+
+
+# --- memory_share → recall owner=familia + dispatch de la copia (12b) --
+
+@pytest.mark.asyncio
+async def test_share_recuerda_previo_y_despacha_copia_owner_familia():
+    """v3-FR-12b: compartir es un recall owner=familia (idempotencia) y,
+    si no hay copia, un re-dispatch con el sobre entity=familia — el
+    substrato estampa owner=familia a la escritura (ADR-012-004) y
+    actor=quien comparte queda como traza. Payload clave a clave."""
+    mt, client = _memory_tools()
+    client.call.side_effect = [
+        json.dumps({"hits": []}),          # idempotencia: no hay copia
+        json.dumps(DISPATCH),              # dispatch de la copia
+    ]
+
+    ok, text = await mt.execute(
+        _call("memory_share", {"texto": "La boda de la prima es en mayo"}),
+        task="t7", entity="david", actor="@david",
+    )
+
+    assert ok is True
+    assert "Compartido" in text
+    assert DISPATCH["task_id"] in text
+    assert client.call.await_count == 2
+    check, args, _t = client.call.await_args_list[0].args
+    assert check == "coreai_search_context"
+    assert args["owner"] == "familia"
+    assert args["query"] == "La boda de la prima es en mayo"
+    assert set(args.keys()) == {"query", "project", "owner", "top_k"}
+    dname, dargs, _t = client.call.await_args_list[1].args
+    assert dname == "coreai_dispatch_task"
+    assert dargs["task_type"] == "vectorize_event"
+    assert dargs["task_payload"] == {"content": "La boda de la prima es en mayo",
+                                     "project": "lifeos"}
+    assert dargs["entity"] == "familia"
+    assert dargs["actor"] == "@david"
+
+
+@pytest.mark.asyncio
+async def test_share_arg_extra_del_modelo_nunca_llega_al_substrato():
+    """La copia sale SIEMPRE con el sobre limpio: lo que el modelo
+    alucine (entity, owner, shared_from...) rebota en extra=forbid."""
+    mt, client = _memory_tools()
+    client.call.side_effect = [
+        json.dumps({"hits": []}),
+        json.dumps(DISPATCH),
+    ]
+
+    ok, _ = await mt.execute(
+        _call("memory_share", {"texto": "dato", "owner": "fake",
+                                "shared_from": "fake"}),
+        task="t7", entity="david", actor="@david",
+    )
+
+    assert ok is True
+    _n, dargs, _t = client.call.await_args_list[1].args
+    assert set(dargs.keys()) == {"task_type", "task_payload", "entity", "actor"}
+    assert set(dargs["task_payload"].keys()) == {"content", "project"}
+    assert dargs["entity"] == "familia"
+    assert "shared_from" not in dargs["task_payload"]
+
+
+@pytest.mark.asyncio
+async def test_share_idempotente_no_duplica():
+    """DoD del 12b: re-compartir no duplica. Si el recall owner=familia
+    devuelve el contenido EXACTO, no se despacha copia nueva."""
+    mt, client = _memory_tools()
+    client.call.return_value = json.dumps({"hits": [
+        _hit(content="La boda de la prima es en mayo", score=0.99,
+             owner="familia", point_id="p-copi")]})
+
+    ok, text = await mt.execute(
+        _call("memory_share", {"texto": "La boda de la prima es en mayo"}),
+        task="t7", entity="david", actor="@david",
+    )
+
+    assert ok is True
+    assert "Ya estaba compartido" in text
+    client.call.assert_awaited_once()  # solo el recall, cero dispatch
+
+
+@pytest.mark.asyncio
+async def test_share_idempotencia_es_match_exacto_no_similitud():
+    """Un hit familiar PARECIDO pero distinto NO bloquea el compartir:
+    solo el contenido exacto cuenta como ya-compartido."""
+    mt, client = _memory_tools()
+    client.call.side_effect = [
+        json.dumps({"hits": [_hit(content="La boda de la prima es en junio",
+                                   score=0.95, owner="familia",
+                                   point_id="p-otro")]}),
+        json.dumps(DISPATCH),
+    ]
+
+    ok, text = await mt.execute(
+        _call("memory_share", {"texto": "La boda de la prima es en mayo"}),
+        task="t7", entity="david", actor="@david",
+    )
+
+    assert ok is True
+    assert "Compartido" in text
+    assert client.call.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_share_del_propio_familia_no_abre_canal():
+    """Quien habla YA es la familia: su memoria ya es la compartida, no
+    hay copia que despachar (defensa del 12a aplicada al compartir)."""
+    mt, client = _memory_tools()
+
+    ok, text = await mt.execute(
+        _call("memory_share", {"texto": "dato familiar"}),
+        task="t7", entity="familia", actor="familia",
+    )
+
+    assert ok is True
+    assert "ya vive en la memoria familiar" in text
+    client.call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_share_sin_identidad_no_abre_canal():
+    """Sin entity+actor resueltos no hay dispatch implícito a
+    system_default (misma puerta que el save)."""
+    mt, client = _memory_tools()
+    ok, text = await mt.execute(
+        _call("memory_share", {"texto": "dato"}), task="t7", entity="david",
+    )
+    assert ok is False
+    assert "actor" in text
+    client.call.assert_not_awaited()
+
+    ok, text = await mt.execute(
+        _call("memory_share", {"texto": "dato"}), task="t7",
+    )
+    assert ok is False
+    assert "entidad" in text
+    client.call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_share_texto_vacio_no_abre_canal():
+    mt, client = _memory_tools()
+    ok, text = await mt.execute(_call("memory_share", {"texto": "  "}), task="t7")
+    assert ok is False
+    client.call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_share_respuesta_malformada_es_falso():
+    client = AsyncMock()
+    client.call.return_value = "esto no es JSON del substrato"
+    mt, _ = _memory_tools(client)
+
+    ok, text = await mt.execute(
+        _call("memory_share", {"texto": "dato"}), task="t7",
+        entity="david", actor="@david",
+    )
+
+    assert ok is False
+    assert "forma inesperada" in text
+
+
+@pytest.mark.asyncio
+async def test_share_fallo_de_substrato_se_devuelve_como_tool_error():
+    from src.bot.mcp import SubstrateError
+    client = AsyncMock()
+    client.call.side_effect = SubstrateError("core-mcp caído")
+    mt, _ = _memory_tools(client)
+
+    ok, text = await mt.execute(
+        _call("memory_share", {"texto": "dato"}), task="t7",
+        entity="david", actor="@david",
+    )
+
+    assert ok is False
+    assert "core-mcp caído" in text
+    assert "reintentar" in text
 
 
 # --- fallos: NINGÚN path lanza, el loop es inmortal ---------------------

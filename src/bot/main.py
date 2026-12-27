@@ -1,19 +1,21 @@
-"""edge-bot — v3-FR-02a + v3-FR-02b + v3-FR-04 + v3-FR-11a/11b + v3-FR-12a: loop E2E con
+"""edge-bot — v3-FR-02a + v3-FR-02b + v3-FR-04 + v3-FR-11a/11b + v3-FR-12a/12b: loop E2E con
 memoria vía dispatch, Jane por defecto con prompt nativo, puerta de
 identidad (registro telegram_id→entidad, #187) y dispatch con entity+actor
 (#188).
 
 Telegram 1:1 → Jane (prompt nativo en src/bot/prompts.py; la carpeta
 personas/ ya no existe en esta rama) → LLM vía gateway de coreAI
-(litellm) → respuesta al chat. Desde v3-FR-02b (#169) Jane tiene DOS
-tools de borde (memory_save / memory_recall) que se traducen a los
-contratos del substrato por MCP (core-mcp, streamable HTTP): guardar es
-un dispatch (write-then-read: el dispatch aceptado es el acuse), y
-recuperar es el recall síncrono read-only — desde v3-FR-12a (#184) el
-recall 1:1 funde lo propio del hablante con lo familiar: dos dispatches
-con owner (dedupe por point_id, merge por similitud). El edge NO persiste memoria
-propia: la ventana efímera es contexto conversacional, la persistencia
-es solo la de coreAI.
+(litellm) → respuesta al chat. Desde v3-FR-02b (#169) Jane tiene TRES
+tools de borde (memory_save / memory_recall / memory_share) que se
+traducen a los contratos del substrato por MCP (core-mcp, streamable
+HTTP): guardar es un dispatch (write-then-read: el dispatch aceptado es
+el acuse), recuperar es el recall síncrono read-only — desde v3-FR-12a
+(#184) el recall 1:1 funde lo propio del hablante con lo familiar: dos
+dispatches con owner (dedupe por point_id, merge por similitud); y desde
+v3-FR-12b (#183) compartir a familia es un re-dispatch de la copia con
+entity=familia, idempotente por match exacto contra la memoria familiar.
+El edge NO persiste memoria propia: la ventana efímera es contexto
+conversacional, la persistencia es solo la de coreAI.
 Trazabilidad: cada update se procesa bajo un task-UUID presente en todas
 las líneas de log (convención del stack desde el commit uno).
 """
@@ -62,7 +64,7 @@ llm = GatewayLLM(
     max_tokens=settings.llm_max_tokens,
 )
 transport = PollingTransport(telegram, settings.poll_timeout)
-# v3-FR-02b: canal al substrato + superficie de 2 tools para la persona
+# v3-FR-02b: canal al substrato + superficie de 3 tools para la persona
 substrate = CoreMCPClient(settings.core_mcp_url)
 memory_tools = MemoryTools(
     substrate, settings.memory_project, settings.family_entity
