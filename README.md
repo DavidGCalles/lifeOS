@@ -64,7 +64,7 @@ streamable HTTP contra `core-mcp:8000`, sesión por llamada, SDK pin
   dispatch aceptado YA es el acuse (task_id); la vectorización es
   background del worker y no se espera ni se verifica con search.
 - `memory_recall(consulta)` → `coreai_search_context` (recall síncrono
-  read-only, `project=lifeos`, top_k 5, umbral 0.7 del substrado;
+  read-only, `project=lifeos`, top_k 5, umbral 0.7 del substrato;
   lista vacía = no-match honesto).
 
 La persona NO ve la superficie cruda de core-mcp (6 tools, admin de DLQ
@@ -77,7 +77,7 @@ contratos del substrado; el payload se construye clave a clave).
   3). Cada ronda es un pase del LLM: con un modelo de razonamiento local
   (~20 s/pase) un "recuérdame X" ronda los 40 s. Al agotarse el cupo, el
   tools param se retira y el modelo responde con texto.
-- **Fallos:** un error de core-mcp o un isError del substrado NO matan el
+- **Fallos:** un error de core-mcp o un isError del substrato NO matan el
   loop ni se registran como turno: Jane lo comunica y ofrece reintentar.
 - **Proyecto:** `LIFEOS_MEMORY_PROJECT` (default `lifeos`) namespacea las
   memorias de este inquilino en la unified memory de coreAI.
@@ -159,6 +159,43 @@ contratos del substrado; el payload se construye clave a clave).
 - [ ] Tests herméticos verdes (mock del contrato `RecallTextRequest`)
 - [ ] E2E en docker-dev: un recuerdo familiar y uno propio se recuperan
       ambos en 1:1 (pendiente de David, junto con el 12c #177)
+
+## v3-FR-12b: compartir retroactivo a familia (#183)
+
+- **`memory_share(texto)`**: comparte a la memoria familiar un recuerdo ya
+  guardado en la propia (mecanismo 2 del ADR-018: multiplicidad deliberada,
+  dos puntos con el mismo content y owners distintos). Jane pasa el texto
+  exacto del recuerdo; el original privado queda intacto.
+- **La copia nace por el sobre del dispatch**: mismo contrato
+  `vectorize_event` (`{content, project}`, extra=forbid) con `entity` =
+  entidad familiar (`LIFEOS_FAMILY_ENTITY`, default `familia`) — el
+  substrato estampa `owner=familia` a la escritura (ADR-012-004) — y
+  `actor` = quien comparte, como traza de procedencia de la copia.
+- **Idempotente** (DoD: re-compartir no duplica): ANTES de despachar, un
+  recall `owner=familia` con el propio texto como consulta; si algún hit
+  coincide EXACTO en contenido, el recuerdo ya estaba compartido y no se
+  crea copia nueva. Match exacto, no por similitud: un recuerdo parecido
+  pero distinto sí se comparte.
+- **Defensas**: quien habla ya es la familia → no-op honesto (su memoria
+  ya es la compartida); sin entity+actor resueltos no hay dispatch
+  (misma puerta que el save, nada implícito a `system_default`).
+- **Tests**: `tests/test_memory_tools.py` (traducción de la copia,
+  idempotencia por match exacto, defensa familia, sin identidad).
+- **Vínculo metadata PENDIENTE (bloqueo de substrato)**: el DoD pide el
+  vínculo original↔copia en metadata (`shared_from`/`shared_to`), pero
+  `VectorizeEventPayload` es extra=forbid y el worker de coreAI escribe
+  `metadata={}` en `vectorize_event` — el vínculo NO puede viajar en el
+  payload ni estamparlo el edge. Trazabilidad v1: el `actor` de la copia.
+  Estampar `shared_from`/`shared_to` exige evolución del substrato coreAI
+  (contrato + handler): decisión de David, documentada en la PR del 12b.
+
+### DoD de v3-FR-12b
+
+- [ ] Tests herméticos verdes: compartir crea la copia con owner=familia
+      vía sobre del dispatch; idempotente (re-compartir no duplica) — el
+      vínculo en metadata queda bloqueado por el contrato del substrato
+- [ ] E2E en docker-dev: tras compartir, el recall con owner=familia
+      devuelve la copia (verificable vía `coreai_search_context`)
 
 ## DoD de v3-FR-01
 
